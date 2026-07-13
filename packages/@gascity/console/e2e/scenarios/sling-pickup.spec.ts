@@ -39,11 +39,8 @@ import { E2EActions, isGcBackendReachable } from '../lib/actions';
 test.describe('Sling → pickup → result', () => {
   let actions: E2EActions;
   const runId = randomUUID().slice(0, 8);
-  // The dev supervisor already has `gc-e2e-26519812` running under
-  // `/tmp/gc-e2e-26519812` — it was provisioned by a previous e2e
-  // run before the dolt-state allocate-port provisioner became
-  // hung. We reuse that city for sling assertions because spinning
-  // up a fresh city in this devcontainer would require a working
+  // This test uses a fresh test city under `/tmp/gc-fresh-test` for sling assertions.
+  // Spinning up a fresh city in this devcontainer would require a working
   // Dolt per-city stack that isn't available in this image.
   // Operator workflow in a properly provisioned environment would
   // call `gc init` + `gc start` to bootstrap a fresh city per run
@@ -133,13 +130,19 @@ test.describe('Sling → pickup → result', () => {
     await actions.fillSlingTask(taskText);
     await actions.submitSlingTask();
 
-    // The composer footer should report a real bead id (gd-…) now that
-    // the stub is fixed. The status line is "slung. bead gd-XXXX".
-    await expect(page.locator('body')).toContainText(/slung\. bead gd-[a-z0-9-]+/, {
+    // The composer footer should report a real bead id (various prefixes like gd-, BL-, FE-, etc.)
+    // now that the stub is fixed. The status line is "slung. bead XXXX".
+    // Bead ids can carry lowercase prefixes (e.g. `gd-n8r`), matching the
+    // BEAD_ID_RE allow-list in gc.functions.ts — accept both cases.
+    await expect(page.locator('body')).toContainText(/slung\. bead [A-Za-z0-9-]+/, {
       timeout: 30_000,
     });
-    const beadIdMatch = (await page.content()).match(/gd-[a-z0-9-]+/);
-    const beadId = beadIdMatch ? beadIdMatch[0] : null;
+    // Anchor extraction to the "slung. bead <id>" marker and read the visible
+    // text (not serialized HTML), so the capture is the real id rather than
+    // the first uppercase token in the document (e.g. "DOCTYPE").
+    const bodyText = (await page.locator('body').textContent()) ?? '';
+    const beadIdMatch = bodyText.match(/slung\. bead\s+([A-Za-z0-9-]+)/i);
+    const beadId = beadIdMatch ? beadIdMatch[1] : null;
     expect(beadId, 'gcSling must return a parseable bead id').toBeTruthy();
     await actions.closeSlingDrawer();
 

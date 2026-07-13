@@ -30,7 +30,18 @@ function authHeaders(incomingToken?: string): Record<string, string> {
 
 async function proxy(request: Request, splat: string | undefined) {
   const incoming = new URL(request.url);
+  
   const target = baseUrl() + "/" + (splat ?? "") + incoming.search;
+  
+  // Validate target URL to prevent SSRF attacks
+  const targetUrl = new URL(target);
+  const baseUrlUrl = new URL(baseUrl());
+  if (targetUrl.origin !== baseUrlUrl.origin) {
+    return new Response(
+      JSON.stringify({ error: "Invalid request target" }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
+    );
+  }
 
   const incomingAuth = request.headers.get("authorization");
   const incomingToken = incomingAuth?.replace(/^Bearer\s+/i, "");
@@ -63,8 +74,6 @@ async function proxy(request: Request, splat: string | undefined) {
     return new Response(
       JSON.stringify({
         error: "gc upstream unreachable",
-        target,
-        detail: err instanceof Error ? err.message : String(err),
       }),
       { status: 502, headers: { "Content-Type": "application/json" } },
     );

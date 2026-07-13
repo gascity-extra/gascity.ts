@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 
 import { AppShell } from "@/components/AppShell";
@@ -191,6 +191,9 @@ function InitCityDialog({
       const detail = r.error ? `\n  (${r.error})` : ''
       onDone(`${r.output}${detail}`)
     },
+    onError: (e) => {
+      onDone(`gc init failed: ${e instanceof Error ? e.message : 'unknown error'}`)
+    },
   })
 
   function toggle(name: string) {
@@ -200,6 +203,45 @@ function InitCityDialog({
       else next.add(name);
       return next;
     });
+  }
+
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  // Restore focus to whatever was focused before the dialog opened, so
+  // dismissing it doesn't strand the keyboard user at the top of the page.
+  // autoFocus is intentionally omitted so the effect captures the trigger
+  // element before it moves focus into the dialog.
+  useEffect(() => {
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    document.getElementById("city-path")?.focus();
+    return () => previouslyFocused?.focus?.();
+  }, []);
+
+  function handleDialogKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    // Keep the backdrop's click/keydown handlers from firing, but still act
+    // on Escape here — otherwise blanket stopPropagation swallowed Escape and
+    // the dialog could not be dismissed from the keyboard.
+    e.stopPropagation();
+    if (e.key === "Escape") {
+      e.preventDefault();
+      onClose();
+      return;
+    }
+    if (e.key !== "Tab") return;
+    // Contain Tab focus within the dialog.
+    const focusables = dialogRef.current?.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    );
+    if (!focusables || focusables.length === 0) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
   }
 
   return (
@@ -215,12 +257,14 @@ function InitCityDialog({
       tabIndex={0}
       aria-label="Close dialog"
     >
-      <button
-        type="button"
+      <div
+        ref={dialogRef}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl overflow-hidden rounded-md border border-border bg-card"
-        role="dialog" // NOSONAR: using button with role is acceptable for React
+        onKeyDown={handleDialogKeyDown}
+        role="dialog"
         aria-modal="true"
+        aria-label="new city dialog"
+        className="w-full max-w-xl overflow-hidden rounded-md border border-border bg-card"
       >
         <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
           <span className="font-mono text-xs text-foreground">new city</span>
@@ -237,7 +281,6 @@ function InitCityDialog({
           </label>
           <input
             id="city-path"
-            autoFocus
             value={path}
             onChange={(e) => setPath(e.target.value)}
             placeholder="~/my-city"
@@ -321,7 +364,7 @@ function InitCityDialog({
             {initMut.isPending ? "creating…" : "gc init + import"}
           </button>
         </div>
-      </button>
+      </div>
     </div>
   );
 }

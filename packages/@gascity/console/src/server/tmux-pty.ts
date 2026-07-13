@@ -29,6 +29,7 @@
 // `vite-env.d.ts` ambient declaration shadows the package. We resolve via
 // the `WebSocket` namespace import of the `ws` package, which @types/ws
 // exports as a class extending EventEmitter (so `.on("message", ...)` works).
+import { spawnSync } from "node:child_process";
 import type { WebSocket as WsWebSocket } from "ws";
 
 export interface TmuxPtyOptions {
@@ -83,11 +84,11 @@ const SAFE_ENV: Record<string, string> = {
   TERM: "xterm-256color",
   COLORTERM: "truecolor",
   HOME: process.env.HOME ?? "/tmp",
-  PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+  PATH: "/usr/local/bin:/usr/bin:/bin",
   LANG: process.env.LANG ?? "C.UTF-8",
   LC_ALL: process.env.LC_ALL ?? "C.UTF-8",
   // tmux uses these to render — see `man tmux`.
-  TMUX_TMPDIR: process.env.TMUX_TMPDIR ?? "",
+  ...(process.env.TMUX_TMPDIR ? { TMUX_TMPDIR: process.env.TMUX_TMPDIR } : {}),
   USER: process.env.USER ?? "",
   SHELL: process.env.SHELL ?? "/bin/sh",
 };
@@ -115,6 +116,38 @@ export async function loadPty(): Promise<IPtyModule> {
   throw new TmuxPtyUnavailableError(
     `node-pty is not installed. Run \`bun add @homebridge/node-pty-prebuilt-multiarch\` (or \`node-pty\`) and restart \`bun dev\`. ${lastErr instanceof Error ? lastErr.message : ""}`.trim(),
   );
+}
+
+/**
+ * Best-effort check that the `tmux` binary is present and executable by
+ * running `tmux -V`. Used by the readiness probes so a host without tmux
+ * reports "unavailable" during feature detection instead of accepting a
+ * WebSocket that then fails asynchronously.
+ *
+ * Results are cached per binary path so repeated probe requests don't
+ * re-spawn a synchronous process (which would block the event loop).
+ *
+ * The caller MUST validate `tmuxBin` against a strict allow-list before
+ * passing it here (this only ever runs in local dev, never production).
+ */
+const tmuxAvailableCache = new Map<string, boolean>();
+
+export function isTmuxAvailable(tmuxBin = "tmux"): boolean {
+  const cached = tmuxAvailableCache.get(tmuxBin);
+  if (cached !== undefined) return cached;
+
+  try {
+    const res = spawnSync(tmuxBin, ["-V"], {
+      stdio: "ignore",
+      timeout: 2000,
+      env: { PATH: "/usr/local/bin:/usr/bin:/bin" },
+    });
+    const available = !res.error && res.status === 0;
+    if (available) tmuxAvailableCache.set(tmuxBin, available);
+    return available;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -170,24 +203,41 @@ export async function attachTmuxPty(
  * protocol: control JSON is sent as text; keystrokes are text; binary frames
  * are treated as utf8 keystrokes for compatibility with `xterm.js`'s
  * `binaryType = "arraybuffer"` mode.
+ *
+ * The ws library may deliver fragmented binary messages as Buffer[] arrays.
  */
 export function handleBrowserMessage(pty: IPty, raw: unknown): void {
   if (typeof raw === "string") {
-    const trimmed = raw.trimStart();
-    if (trimmed.startsWith("{")) {
-      const handled = tryHandleResizeMessage(pty, trimmed);
-      if (handled) return;
-    }
-    pty.write(raw);
+    writeToPty(pty, raw);
     return; // NOSONAR: early return pattern for type narrowing
   }
+  // The `ws` library delivers every frame (including text) as a Node `Buffer`
+  // by default. A Buffer is a Uint8Array view, so it is NOT `instanceof
+  // ArrayBuffer` and is NOT an Array — without this branch, keystrokes and
+  // resize frames were silently dropped, leaving the terminal unusable.
   if (Buffer.isBuffer(raw)) {
-    pty.write(raw);
+    writeToPty(pty, raw.toString("utf8"));
     return;
   }
   if (raw instanceof ArrayBuffer) {
-    pty.write(Buffer.from(raw).toString("utf8"));
+    writeToPty(pty, Buffer.from(raw).toString("utf8"));
+    return;
   }
+  // Handle fragmented binary messages (Buffer[] from ws library)
+  if (Array.isArray(raw)) {
+    const concatenated = Buffer.concat(raw.map((item) =>
+      Buffer.isBuffer(item) ? item : Buffer.from(String(item))
+    ));
+    writeToPty(pty, concatenated.toString("utf8"));
+  }
+}
+
+function writeToPty(pty: IPty, data: string): void {
+  const trimmed = data.trimStart();
+  if (trimmed.startsWith("{") && tryHandleResizeMessage(pty, trimmed)) {
+    return;
+  }
+  pty.write(data);
 }
 
 function tryHandleResizeMessage(pty: IPty, trimmed: string): boolean {

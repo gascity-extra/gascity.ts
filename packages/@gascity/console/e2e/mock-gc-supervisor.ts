@@ -151,15 +151,20 @@ function freshState(): State {
 
 let state: State = freshState()
 
-function recordEvent(type: string, payload: Record<string, unknown>, actor = 'mock-gc'): EventRecord {
+function recordEvent(
+    type: string,
+    payload: Record<string, unknown>,
+    actor = 'mock-gc',
+    targetState: State = state,
+): EventRecord {
     const e: EventRecord = {
-        id: state.nextEventId++,
+        id: targetState.nextEventId++,
         type,
         actor,
         created_at: new Date().toISOString(),
         payload,
     }
-    state.events.push(e)
+    targetState.events.push(e)
     return e
 }
 
@@ -167,6 +172,7 @@ function asyncAccepted(req: IncomingMessage, res: ServerResponse, requestType: s
     if (!req.headers['x-gc-request']) {
         res.statusCode = 403
         res.setHeader('content-type', 'application/json')
+        res.setHeader('X-Gc-Mock', '1')
         res.end(JSON.stringify({ detail: 'X-GC-Request header required' }))
         return
     }
@@ -318,9 +324,14 @@ async function handleSupervisorRestart(req: IncomingMessage, res: ServerResponse
     state.city.phase = 'stopped'
     resetCityState()
     recordEvent('supervisor.stopped', {})
+    // Capture the state reference at request time so the deferred completion
+    // mutates and records against the state the caller actually saw. Without
+    // this, a `__reset` firing during the 50ms gap would start the NEXT
+    // test's supervisor and record a stale `supervisor.started` event in it.
+    const capturedState = state
     setTimeout(() => {
-        state.supervisorUp = true
-        recordEvent('supervisor.started', { version: SUPERVISOR_VERSION })
+        capturedState.supervisorUp = true
+        recordEvent('supervisor.started', { version: SUPERVISOR_VERSION }, 'mock-gc', capturedState)
     }, 50)
     return json(res, 200, { status: 'ok' })
 }
@@ -441,17 +452,17 @@ async function handleGetCitySessionsList(req: IncomingMessage, res: ServerRespon
  * path; in production `GC_BIN` defaults to a real `gc` on PATH.
  */
 async function writeGcShim(): Promise<string> {
-    const { writeFileSync, mkdirSync, chmodSync } = await import('node:fs')
+    const { writeFileSync, mkdirSync, chmodSync, mkdtempSync } = await import('node:fs')
     const { join } = await import('node:path')
-    // Mirror the bash convention `${TMPDIR:-/tmp}` exactly: an empty
-    // TMPDIR string is treated the same as an unset TMPDIR and
-    // resolves to `/tmp`. Using `??` would treat `''` as a real path
-    // prefix, producing `/mock-gc-bin` instead of `/tmp/mock-gc-bin`
-    // and silently desyncing from the wrapper script's path lookup.
-    // Use a fixed path under /tmp for this mock e2e test server
-    // This is safe because it's a mock server running in a controlled test environment
-    const dir = join('/tmp', 'mock-gc-bin')
-    // Ensure directory is safely writable - use 0o700 for user-only access
+    const { tmpdir } = await import('node:os')
+
+    // If the wrapper pre-created a secure directory for the shim, use it.
+    // Otherwise create a fresh, mode-0o700 temp directory with a random name
+    // so we never reuse a world-writable /tmp path that an attacker could
+    // pre-create.
+    const dir = process.env.MOCK_GC_SHIM_DIR
+        ? process.env.MOCK_GC_SHIM_DIR
+        : mkdtempSync(join(tmpdir(), 'mock-gc-bin-'))
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     const binPath = `${dir}/gc`
     const script = `#!/usr/bin/env bash

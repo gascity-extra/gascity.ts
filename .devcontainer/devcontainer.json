@@ -11,11 +11,11 @@
     "ghcr.io/devcontainers/features/node:2.1.0": {
       "version": "24"
     },
+    "./features/homebrew": {
+      "packages": ["gastownhall/gascity/gascity", "oven-sh/bun/bun"]
+    },
     "./features/bun": {},
     "./features/devin": {
-      "version": "latest"
-    },
-    "./features/cursor": {
       "version": "latest"
     },
     "./features/kilo": {},
@@ -29,14 +29,23 @@
       "extensions": [
         "github.copilot",
         "ms-vscode.vscode-typescript-next"
-      ]
+      ],
+      "settings": {
+        "mcp.servers": {
+          "lovable": {
+            "type": "http",
+            "url": "https://mcp.lovable.dev"
+          }
+        }
+      }
     }
   },
   "containerEnv": {
-    "TERM": "xterm-256color"
+    "TERM": "xterm-256color",
+    "HUSKY": "0"
   },
   "remoteUser": "vscode",
   "runArgs": ["--tty"],
-  "postCreateCommand": "bun install && npx playwright install chromium"
+  "postCreateCommand": "bun install"
 }
 

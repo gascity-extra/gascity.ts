@@ -64,7 +64,7 @@ function summariseRefresh(obj: JsonObject, raw: string): string | null {
   const target = asString(obj.target)
 
   const pieces: string[] = []
-  const scope = getRefreshScope(refreshedCount, target)
+  const scope = getRefreshScope(refreshedCount, target || null)
   pieces.push(getRefreshMessage(refreshedCount, scope, totalPacks))
   addFailureMessage(pieces, failureCount)
   addPrunedMessage(pieces, pruned)
@@ -126,8 +126,8 @@ function summariseRemove(obj: JsonObject, raw: string): string | null {
   if (obj.ok === false) return null
   const name = asString(obj.name)
   if (!name) return null
-  if (obj.removed === false) return `registry "${name}" not removed`
-  return `registry "${name}" removed`
+  if (obj.removed === true) return `registry "${name}" removed`
+  return `registry "${name}" not removed`
 }
 
 /**

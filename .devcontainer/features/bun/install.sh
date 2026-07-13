@@ -1,32 +1,24 @@
 #!/bin/bash
 set -e
 
-echo "Setting up Bun environment..."
+# Bun is installed by the homebrew feature dependency defined in
+# devcontainer-feature.json. This script only ensures the current
+# feature build has the homebrew binary on PATH and verifies the
+# installation is available.
+echo "Verifying Bun JavaScript runtime..."
 
-# Add bun to PATH for current and future sessions
-BUN_INSTALL="$HOME/.bun"
-export PATH="$BUN_INSTALL/bin:$PATH"
-
-# Constants for shell configuration
-BUN_EXPORT_LINE='export BUN_INSTALL="$HOME/.bun"'
-BUN_PATH_LINE='export PATH="$BUN_INSTALL/bin:$PATH"'
-
-# Add to .bashrc if it exists
-if [[ -f "$HOME/.bashrc" ]] && ! grep -q "$BUN_EXPORT_LINE" "$HOME/.bashrc"; then
-    echo "$BUN_EXPORT_LINE" >> "$HOME/.bashrc"
-    echo "$BUN_PATH_LINE" >> "$HOME/.bashrc"
+# Load the homebrew environment so the current shell can find bun.
+BREW_ENV="/home/linuxbrew/.linuxbrew/bin/brew"
+if [[ -x "$BREW_ENV" ]]; then
+    eval "$($BREW_ENV shellenv)"
 fi
 
-# Add to .zshrc if it exists
-if [[ -f "$HOME/.zshrc" ]] && ! grep -q "$BUN_EXPORT_LINE" "$HOME/.zshrc"; then
-    echo "$BUN_EXPORT_LINE" >> "$HOME/.zshrc"
-    echo "$BUN_PATH_LINE" >> "$HOME/.zshrc"
-fi
+export PATH="/home/linuxbrew/.linuxbrew/bin:$PATH"
 
 # Verify installation
 if command -v bun &> /dev/null; then
     echo "Bun installed successfully!"
     bun --version
 else
-    echo "Warning: Bun binary not found on PATH, but should be available via Homebrew"
+    echo "Warning: Bun binary not found on PATH" >&2
 fi

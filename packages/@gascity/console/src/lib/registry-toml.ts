@@ -51,40 +51,26 @@ function parseKeyValue(line: string): [string, string] | null {
 }
 
 function stripInlineComment(value: string): string {
-  let inSingleQuote = false
-  let inDoubleQuote = false
-  let escapeNext = false
-
+  let quote: '"' | "'" | null = null
+  let escaped = false
   for (let i = 0; i < value.length; i++) {
     const char = value[i]
-
-    if (escapeNext) {
-      escapeNext = false
+    if (quote) {
+      if (quote === '"' && char === '\\' && !escaped) {
+        escaped = true
+        continue
+      }
+      if (char === quote && !escaped) quote = null
+      escaped = false
       continue
     }
-
-    if (char === '\\') {
-      escapeNext = true
-      continue
-    }
-
-    if (char === "'" && !inDoubleQuote) {
-      inSingleQuote = !inSingleQuote
-      continue
-    }
-
-    if (char === '"' && !inSingleQuote) {
-      inDoubleQuote = !inDoubleQuote
-      continue
-    }
-
-    // Only treat # as comment start if we're not in a quoted string
-    if (char === '#' && !inSingleQuote && !inDoubleQuote) {
+    if (char === '"' || char === "'") {
+      quote = char
+    } else if (char === '#') {
       return value.slice(0, i).trim()
     }
   }
-
-  return value
+  return value.trim()
 }
 
 function unquote(value: string): string {
@@ -135,7 +121,8 @@ export function parseRegistryToml(text: string): RegistryDocument {
     if (!kv) {
       throw new Error(`registry.toml line ${i + 1}: cannot parse line: ${rawLine}`)
     }
-    const [key, value] = kv
+    const [key, rawValue] = kv
+    const value = coerceScalar(rawValue)
 
     handleKeyValue(key, value, path, doc, packsByName, currentRelease, i)
   }
@@ -280,36 +267,85 @@ function validateDocument(doc: RegistryDocument): void {
  * to "no version" install (which `gc` resolves to HEAD).
  *
  * Lexicographic compare is intentionally NOT used — `0.1.10 < 0.1.2`
- * under `String#localeCompare`. We split on `.`, parse each segment
- * as an integer (falling back to 0), and compare tuple-wise.
+ * under `String#localeCompare`. We split on `.` and `-`, drop `+`
+ * build metadata, parse numeric segments as integers, keep non-numeric
+ * prerelease identifiers as strings, and compare tuple-wise.
+ *
+ * Stable releases (no prerelease identifier) are always preferred
+ * over prereleases (e.g., `1.0.0` > `1.0.0-alpha`).
  */
 export function latestRelease(pack: RegistryPack): RegistryRelease | undefined {
   if (pack.releases.length === 0) return undefined
   let best: RegistryRelease | null = null
-  let bestKey: number[] | null = null
   for (const r of pack.releases) {
-    const key = r.version
-      .split(/[.\-+]/)
-      .map((seg) => {
-        const n = Number(seg)
-        return Number.isFinite(n) ? n : 0
-      })
-    if (bestKey === null || compareTuple(key, bestKey) > 0) {
+    if (best === null || compareVersions(r.version, best.version) > 0) {
       best = r
-      bestKey = key
     }
   }
   return best ?? undefined
 }
 
-function compareTuple(a: number[], b: number[]): number {
+/**
+ * Compare two SemVer strings, returning a positive number when `a`
+ * has higher precedence than `b`, negative when lower, and 0 when
+ * equal. Core version (major.minor.patch) is compared first; the
+ * stable-versus-prerelease preference only applies when the core
+ * versions match (so `2.0.0-alpha` outranks `1.0.0`). Build metadata
+ * (`+...`) is ignored for precedence, per SemVer §10.
+ */
+function compareVersions(a: string, b: string): number {
+  const coreCmp = compareTuple(coreSegments(a), coreSegments(b))
+  if (coreCmp !== 0) return coreCmp
+  const aPre = isPrerelease(a)
+  const bPre = isPrerelease(b)
+  if (aPre !== bPre) return aPre ? -1 : 1
+  return compareTuple(prereleaseSegments(a), prereleaseSegments(b))
+}
+
+function compareTuple(a: Array<number | string>, b: Array<number | string>): number {
   const len = Math.max(a.length, b.length)
   for (let i = 0; i < len; i++) {
     const ai = a[i] ?? 0
     const bi = b[i] ?? 0
-    if (ai !== bi) return ai - bi
+    if (ai === bi) continue
+    if (typeof ai === 'number' && typeof bi === 'number') return ai - bi
+    if (typeof ai === 'number') return -1
+    if (typeof bi === 'number') return 1
+    return String(ai).localeCompare(String(bi))
   }
-  return 0
+  return a.length - b.length
+}
+
+/**
+ * A version is a prerelease only when a `-` appears in the portion
+ * before any `+` build metadata (SemVer: build metadata may itself
+ * contain hyphens, e.g. `1.0.0+build-1`, which is NOT a prerelease).
+ */
+function isPrerelease(version: string): boolean {
+  const withoutBuild = version.split('+')[0] ?? ''
+  return withoutBuild.includes('-')
+}
+
+function coreSegments(version: string): number[] {
+  const withoutBuild = version.split('+')[0] ?? ''
+  const core = withoutBuild.split('-')[0] ?? ''
+  return core.split('.').map((seg) => {
+    const n = Number(seg)
+    return Number.isFinite(n) ? n : 0
+  })
+}
+
+function prereleaseSegments(version: string): Array<number | string> {
+  const withoutBuild = version.split('+')[0] ?? ''
+  const dashIdx = withoutBuild.indexOf('-')
+  if (dashIdx < 0) return []
+  return withoutBuild
+    .slice(dashIdx + 1)
+    .split('.')
+    .map((seg) => {
+      const n = Number(seg)
+      return Number.isFinite(n) ? n : seg
+    })
 }
 
 /**
